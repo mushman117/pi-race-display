@@ -16,6 +16,7 @@ TOPICS = ["Heartbeat", "SessionInfo", "SessionStatus", "TrackStatus", "LapCount"
           "TimingData", "TimingAppData", "RaceControlMessages", "ExtrapolatedClock"]
 SEP = "\x1e"
 HEADERS = {"User-Agent": "pi-race-display/1.1"}
+MAX_DELAY = 300
 
 
 class AuthRequired(Exception):
@@ -48,10 +49,12 @@ def merge(dst, src):
 
 class LiveTiming:
     def __init__(self, delay=0):
-        self.delay = max(0, min(120, int(delay)))
+        self.delay = 0
+        self.set_delay(delay)
         self.lock = threading.Lock()
         self.queue = collections.deque()
         self.state = {}
+        self.laps = {}
         self.connected = False
         self._stop = threading.Event()
         self._thread = None
@@ -67,6 +70,7 @@ class LiveTiming:
         self.state = {}
         with self.lock:
             self.queue.clear()
+            self.laps = {}
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, args=(self._stop,), daemon=True)
         self._thread.start()
@@ -84,6 +88,19 @@ class LiveTiming:
         self.state = {}
         with self.lock:
             self.queue.clear()
+            self.laps = {}
+
+    def set_delay(self, seconds):
+        self.delay = max(0, min(MAX_DELAY, int(seconds)))
+        return self.delay
+
+    def lap_seen(self, lap):
+        with self.lock:
+            return self.laps.get(lap)
+
+    def latest_lap(self):
+        with self.lock:
+            return max((k for k, v in self.laps.items() if v is not None), default=None)
 
     def pump(self):
         cutoff = time.monotonic() - self.delay
@@ -98,8 +115,16 @@ class LiveTiming:
     def _push(self, topic, data, stop=None):
         if stop is not None and stop.is_set():
             return
+        now = time.monotonic()
         with self.lock:
-            self.queue.append((time.monotonic(), topic, data))
+            self.queue.append((now, topic, data))
+            if topic == "LapCount" and isinstance(data, dict):
+                try:
+                    lap = int(data["CurrentLap"])
+                except (KeyError, TypeError, ValueError):
+                    return
+                if lap not in self.laps:
+                    self.laps[lap] = now if self.laps else None
 
     def _run(self, stop):
         backoff = 2

@@ -13,7 +13,7 @@ import pygame
 
 from . import output, screens, ui
 from .data import CACHE, Store
-from .livetiming import DemoTiming, LiveTiming
+from .livetiming import MAX_DELAY, DemoTiming, LiveTiming
 from .race import Alerts
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +31,8 @@ WAKE_SECONDS = 120
 def load_settings(cfg):
     p = cfg["power"]
     s = {"mode": p["mode"], "brightness": int(p["brightness"]), "sleep": bool(p["sleep"]),
-         "sleep_start": p["sleep_start"], "sleep_end": p["sleep_end"], "auto_dim": bool(p["auto_dim"])}
+         "sleep_start": p["sleep_start"], "sleep_end": p["sleep_end"], "auto_dim": bool(p["auto_dim"]),
+         "delay": cfg["live"]["stream_delay"]}
     try:
         s.update(json.loads(SETTINGS.read_text()))
     except (OSError, ValueError):
@@ -41,6 +42,10 @@ def load_settings(cfg):
     for k in ("sleep_start", "sleep_end"):
         if not _hm(s[k]):
             s[k] = DEFAULTS["power"][k]
+    try:
+        s["delay"] = max(0, min(MAX_DELAY, int(s["delay"])))
+    except (TypeError, ValueError):
+        s["delay"] = 0
     s["dim_percent"] = max(10, min(100, int(p["dim_percent"])))
     return s
 
@@ -96,6 +101,8 @@ def load_config(path):
 LONG_PRESS = 3.0
 FINISHED = ("Finished", "Finalised", "Ends")
 HOLD_AFTER = 15 * 60
+SYNC_SECONDS = 180
+DELAY_STEPS = {"delay_m5": -5, "delay_m1": -1, "delay_p1": 1, "delay_p5": 5}
 POWER = {"reboot": ("REBOOTING", "Back in about a minute", "reboot"),
          "shutdown": ("SHUTTING DOWN", "Unplug when the green light stops flashing", "poweroff")}
 
@@ -117,11 +124,25 @@ class types_backlight:
 def menu_tap(menu, pos, surf, ctx):
     hit = next((k for k, r in screens.menu_buttons(menu).items()
                 if r.x <= pos[0] < r.x + r.w and r.y <= pos[1] < r.y + r.h), None)
-    menu["since"] = time.monotonic()
+    now = time.monotonic()
+    menu["since"] = now
+    menu.pop("message", None)
     if hit != "shutdown":
         menu["confirm"] = False
+    if menu.get("page") == "sync":
+        return sync_tap(menu, hit, now, ctx)
     if hit == "cancel":
         return None
+    if hit in DELAY_STEPS:
+        ctx.settings["delay"] = ctx.live.set_delay(ctx.settings["delay"] + DELAY_STEPS[hit])
+        save_settings(ctx.settings)
+        return menu
+    if hit == "sync":
+        lap = ctx.live.latest_lap() if ctx.live.running else None
+        if lap is None:
+            menu["message"] = "Sync needs a live race or sprint; use the − and + buttons"
+            return menu
+        return {"since": now, "page": "sync", "lap": lap}
     if hit in ("settings", "back"):
         menu["page"] = "settings" if hit == "settings" else "main"
         return menu
@@ -159,6 +180,26 @@ def menu_tap(menu, pos, surf, ctx):
     return menu
 
 
+def sync_tap(menu, hit, now, ctx):
+    if hit == "sync_cancel":
+        return {"since": now}
+    if hit in ("lap_minus", "lap_plus"):
+        menu["lap"] = max(1, menu["lap"] + (1 if hit == "lap_plus" else -1))
+        return menu
+    seen = ctx.live.lap_seen(menu["lap"])
+    if seen is None:
+        menu["message"] = f"Timing has not reached lap {menu['lap']} yet"
+        return menu
+    delay = round(now - seen)
+    if delay > MAX_DELAY:
+        menu["message"] = f"More than {MAX_DELAY} s behind: check the lap number"
+        return menu
+    ctx.settings["delay"] = ctx.live.set_delay(delay)
+    save_settings(ctx.settings)
+    logging.info("synced to TV: delay %d s", delay)
+    return {"since": now, "message": f"Synced: timing now runs {delay} s behind"}
+
+
 def main():
     ap = argparse.ArgumentParser(description="Pi Race Display")
     ap.add_argument("--config", default=str(ROOT / "config.toml"))
@@ -188,15 +229,15 @@ def main():
 
     store = Store()
     store.start()
-    delay = cfg["live"]["stream_delay"]
-    live = DemoTiming(delay) if args.demo else LiveTiming(delay)
+    settings = load_settings(cfg)
+    live = DemoTiming(settings["delay"]) if args.demo else LiveTiming(settings["delay"])
     alerts = Alerts()
     names = [n for n in cfg["display"]["screens"] if n in screens.ROTATION] or list(screens.ROTATION)
     rotate = max(5, int(cfg["display"]["rotate_seconds"]))
     ctx = Ctx()
-    ctx.store, ctx.places, ctx.delay, ctx.alerts = store, cfg["display"]["places"], live.delay, alerts
+    ctx.store, ctx.places, ctx.live, ctx.alerts = store, cfg["display"]["places"], live, alerts
     ctx.scroll = screens.Scroll()
-    ctx.settings = load_settings(cfg)
+    ctx.settings = settings
     ctx.backlight = output.Backlight() if use_fb else types_backlight()
     ctx.backlight.set_level(ctx.settings["brightness"])
     wake_until = bright_until = 0.0
@@ -246,7 +287,7 @@ def main():
                 ctx.scroll.reset()
         if dy and menu is None:
             ctx.scroll.drag(dy)
-        if menu is not None and time.monotonic() - menu["since"] > 10:
+        if menu is not None and time.monotonic() - menu["since"] > (SYNC_SECONDS if menu.get("page") == "sync" else 10):
             menu = None
 
         ctx.now = dt.datetime.now(dt.timezone.utc)
@@ -305,7 +346,7 @@ def main():
         has_timing = bool((live.state.get("TimingData") or {}).get("Lines"))
         try:
             if menu is not None:
-                screens.system_menu(surf, menu, ctx.settings)
+                screens.system_menu(surf, menu, ctx)
             elif a:
                 screens.alert(surf, a)
             elif want and has_timing:

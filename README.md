@@ -18,7 +18,7 @@ Runs on a Raspberry Pi 2 with 1 GB of RAM, so any later model works too.
 - Top 5, 10, 15 or 20 in team colours with interval, gap to leader, current tyre and places gained since the start
 - Practice and qualifying show best laps and gaps, with Q1, Q2 and Q3 and time remaining
 - Status line for the closest battle, track status and race control messages
-- Stream delay of 0 to 120 seconds so the screen matches a delayed TV stream
+- TV delay of 0 to 300 seconds so the screen matches Sky Sports F1 or a delayed stream: adjust it in 1 or 5 second steps from the system menu during a session, or tap SYNC as the leader starts a lap on TV and the display works out the delay itself. The LIVE badge shows the delay, for example LIVE +45s
 
 **Full-screen alerts**
 - Overtakes in the top 10, with pit stops filtered out
@@ -33,7 +33,7 @@ Runs on a Raspberry Pi 2 with 1 GB of RAM, so any later model works too.
 - Last race result, with places gained from the grid
 - On this day: a win, first win or driver birthday from Formula 1 history, new every day
 
-Tap the screen to skip to the next screen or dismiss an alert. Hold anywhere for 3 seconds to open the system menu: brightness, Reboot and Shut down (shutting down asks for a second tap to confirm). Its Settings page has the display mode, the sleep toggle and times, and auto-dim.
+Tap the screen to skip to the next screen or dismiss an alert. Hold anywhere for 3 seconds to open the system menu: brightness, TV delay and SYNC, Reboot and Shut down (shutting down asks for a second tap to confirm). Its Settings page has the display mode, the sleep toggle and times, and auto-dim.
 
 **Power and schedule**
 - Brightness from 10% to 100%, set from the system menu and remembered across reboots
@@ -74,7 +74,7 @@ cd pi-race-display
 sudo reboot
 ```
 
-The installer adds the system packages, puts your user in the `video`, `render` and `input` groups, allows your user to run only `systemctl reboot` and `systemctl poweroff` without a password (for the system menu), adds a udev rule so the app can set the backlight, and installs a systemd service that starts on boot.
+The installer adds the system packages, puts your user in the `video`, `render` and `input` groups, allows your user to run only `systemctl reboot` and `systemctl poweroff` (for the system menu) and `systemctl restart racedisplay` (for updates) without a password, adds a udev rule so the app can set the backlight, and installs a systemd service that starts on boot.
 
 After the reboot you see the starting lights, then the screens. On first run the app downloads Formula 1 race history in the background, which takes about 10 minutes because of the API's rate limit.
 
@@ -99,7 +99,7 @@ Run `./install.sh` again if a release notes a change to packages or the service 
 
 ## Configuration
 
-Edit `config.toml`, then run `sudo systemctl restart racedisplay`. Settings in the `[display]`, `[live]` and `[general]` sections apply as shown; the `[power]` section sets starting values, and later changes made in the system menu are saved in `~/.cache/racedisplay/settings.json`.
+Edit `config.toml`, then run `sudo systemctl restart racedisplay`. Settings in the `[display]`, `[live]` and `[general]` sections apply as shown, except `stream_delay`; it and the `[power]` section set starting values, and later changes made in the system menu are saved in `~/.cache/racedisplay/settings.json`.
 
 | Setting | Values | Purpose |
 |---|---|---|
@@ -118,7 +118,7 @@ Edit `config.toml`, then run `sudo systemctl restart racedisplay`. Settings in t
 | `dim_percent` | 10 to 100 | Dimmed level as a percentage of `brightness` |
 | `wake_for_sessions` | `true`, `false` | Turn the screen on for live sessions during sleep or outside race weekends |
 | `enabled` | `true`, `false` | Turns live timing on or off |
-| `stream_delay` | 0 to 120 | Seconds to hold live data back to match your stream |
+| `stream_delay` | 0 to 300 | Starting TV delay in seconds; the system menu overrides this |
 | `timezone` | e.g. `Europe/London` | Blank uses the Pi's time zone (`sudo raspi-config`) |
 
 ## How it works
@@ -126,7 +126,7 @@ Edit `config.toml`, then run `sudo systemctl restart racedisplay`. Settings in t
 The app is a single Python process with three background threads and a 5 fps drawing loop.
 
 - **Schedule and statistics** (`data.py`) poll the Jolpica API every 30 minutes for the calendar, standings, last result and next-track facts, and Open-Meteo for the forecast. Results are cached in `~/.cache/racedisplay`, so the screens work after a reboot without a connection.
-- **Live timing** (`livetiming.py`) connects to F1's SignalR Core feed from 10 minutes before each session. When F1 reports the session finished, the final order stays up for 15 minutes (tap to skip), then the screens rotate again. If no finish is reported, it stops 20 minutes after the scheduled end. Updates are merged into one state tree and held in a queue for the configured stream delay.
+- **Live timing** (`livetiming.py`) connects to F1's SignalR Core feed from 10 minutes before each session. When F1 reports the session finished, the final order stays up for 15 minutes (tap to skip), then the screens rotate again. If no finish is reported, it stops 20 minutes after the scheduled end. Updates are merged into one state tree and held in a queue for the TV delay. SYNC records when each new lap by the leader arrives from F1; tapping as the leader starts that lap on TV sets the delay to the time between the two. It needs a race or sprint, since only those report laps; in practice and qualifying use the 1 and 5 second steps.
 - **Race logic** (`race.py`) turns that state into table rows and detects overtakes, battles, flag changes and race control events.
 - **Screens** (`screens.py`, `ui.py`) draw with pygame on an off-screen surface.
 - **Output** (`output.py`) writes each frame to the framebuffer, converting to 16-bit colour where needed, and reads taps from the touchscreen through evdev.

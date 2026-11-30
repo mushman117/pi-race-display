@@ -1,4 +1,5 @@
 import datetime as dt
+import time
 
 import pygame
 
@@ -275,13 +276,15 @@ def live(surf, ctx, state):
         right = f"LAP {info['lap']}/{info['total']}" if info["total"] else ""
     else:
         badge = "FINISHED" if st in ("Finished", "Finalised", "Ends") else "LIVE"
-        rem = race.remaining(state, ctx.delay)
+        rem = race.remaining(state, ctx.live.delay)
         part = f"Q{info['part']}  " if info["kind"] == "Qualifying" and info["part"] else ""
         right = part + (f"{rem // 3600}:{rem % 3600 // 60:02d}:{rem % 60:02d}" if rem is not None else "")
     title = f"{info['meeting']}  {info['name']}".strip().upper()
     header(surf, title, "")
-    bw = 96
-    pygame.draw.rect(surf, ACCENT if badge == "LIVE" else (70, 70, 80), (W - 16 - bw, 9, bw, 26), border_radius=4)
+    if badge == "LIVE" and ctx.live.delay:
+        badge = f"LIVE +{ctx.live.delay}s"
+    bw = max(96, ui.font(16, True).size(badge)[0] + 20)
+    pygame.draw.rect(surf, ACCENT if badge.startswith("LIVE") else (70, 70, 80), (W - 16 - bw, 9, bw, 26), border_radius=4)
     text(surf, badge, (W - 16 - bw // 2, 22), 16, bold=True, anchor="center")
     if right:
         text(surf, right, (W - 28 - bw, 22), 20, bold=True, anchor="midright")
@@ -373,10 +376,17 @@ ROTATION = {"countdown": countdown, "next_track": next_track, "driver_standings"
 
 
 MENU_MAIN = {
-    "dim": pygame.Rect(40, 92, 110, 76), "bright": pygame.Rect(650, 92, 110, 76),
-    "settings": pygame.Rect(40, 196, 720, 76),
-    "reboot": pygame.Rect(40, 300, 230, 96), "shutdown": pygame.Rect(285, 300, 230, 96),
-    "cancel": pygame.Rect(530, 300, 230, 96),
+    "dim": pygame.Rect(40, 70, 110, 64), "bright": pygame.Rect(650, 70, 110, 64),
+    "delay_m5": pygame.Rect(40, 166, 90, 64), "delay_m1": pygame.Rect(140, 166, 90, 64),
+    "delay_p1": pygame.Rect(370, 166, 90, 64), "delay_p5": pygame.Rect(470, 166, 90, 64),
+    "sync": pygame.Rect(580, 166, 180, 64),
+    "settings": pygame.Rect(40, 246, 720, 60),
+    "reboot": pygame.Rect(40, 322, 230, 84), "shutdown": pygame.Rect(285, 322, 230, 84),
+    "cancel": pygame.Rect(530, 322, 230, 84),
+}
+MENU_SYNC = {
+    "lap_minus": pygame.Rect(40, 330, 170, 76), "lap_plus": pygame.Rect(225, 330, 170, 76),
+    "sync_cancel": pygame.Rect(560, 330, 200, 76),
 }
 MENU_SETTINGS = {
     "mode_always": pygame.Rect(40, 78, 355, 60), "mode_weekend": pygame.Rect(405, 78, 355, 60),
@@ -389,7 +399,7 @@ MENU_SETTINGS = {
 
 
 def menu_buttons(menu):
-    return MENU_SETTINGS if menu.get("page") == "settings" else MENU_MAIN
+    return {"settings": MENU_SETTINGS, "sync": MENU_SYNC}.get(menu.get("page"), MENU_MAIN)
 
 
 def _button(surf, rect, label, bg=PANEL, size=26, fg=TEXT):
@@ -398,17 +408,26 @@ def _button(surf, rect, label, bg=PANEL, size=26, fg=TEXT):
     text(surf, label, rect.center, size, fg, bold=True, anchor="center")
 
 
-def system_menu(surf, menu, settings):
+def system_menu(surf, menu, ctx):
+    settings = ctx.settings
     surf.fill(BG)
     if menu.get("page") == "settings":
         _settings_page(surf, menu, settings)
         return
+    if menu.get("page") == "sync":
+        _sync_page(surf, menu, ctx)
+        return
     b = MENU_MAIN
-    text(surf, "SYSTEM", (W // 2, 36), 30, bold=True, anchor="center")
-    text(surf, "BRIGHTNESS", (W // 2, 70), 15, DIM, bold=True, anchor="center")
+    text(surf, "SYSTEM", (W // 2, 26), 28, bold=True, anchor="center")
+    text(surf, "BRIGHTNESS", (W // 2, 56), 15, DIM, bold=True, anchor="center")
     _button(surf, b["dim"], "−", size=40)
     _button(surf, b["bright"], "+", size=40)
-    bar = pygame.Rect(170, 112, 460, 36)
+    text(surf, "TV DELAY", (W // 2, 152), 15, DIM, bold=True, anchor="center")
+    for k, label in (("delay_m5", "−5"), ("delay_m1", "−1"), ("delay_p1", "+1"), ("delay_p5", "+5")):
+        _button(surf, b[k], label, size=26)
+    text(surf, f"{settings['delay']} s", (300, 198), 28, bold=True, anchor="center")
+    _button(surf, b["sync"], "SYNC", ACCENT if ctx.live.latest_lap() is not None else PANEL, 24)
+    bar = pygame.Rect(170, 84, 460, 36)
     pygame.draw.rect(surf, PANEL, bar, border_radius=8)
     lvl = settings["brightness"]
     pygame.draw.rect(surf, ACCENT, (bar.x + 4, bar.y + 4, int((bar.w - 8) * lvl / 100), bar.h - 8), border_radius=6)
@@ -449,6 +468,24 @@ def _settings_page(surf, menu, settings):
          (230, 310), 17, TEXT if dim else DIM, anchor="midleft", maxw=W - 250)
     _button(surf, b["back"], "BACK", size=24)
     text(surf, "Closes automatically after 10 seconds", (W // 2, 456), 16, DIM, anchor="center")
+
+
+def _sync_page(surf, menu, ctx):
+    b = MENU_SYNC
+    lap = menu["lap"]
+    text(surf, "SYNC TO TV", (W // 2, 30), 26, bold=True, anchor="center")
+    text(surf, "Tap anywhere as the leader starts", (W // 2, 110), 32, bold=True, anchor="center")
+    text(surf, f"LAP {lap} on TV", (W // 2, 170), 48, ACCENT, bold=True, anchor="center")
+    seen = ctx.live.lap_seen(lap)
+    note = (f"Timing reached it {int(time.monotonic() - seen)} s ago" if seen is not None
+            else f"Timing has not reached lap {lap} yet")
+    text(surf, note, (W // 2, 240), 20, DIM, anchor="center")
+    text(surf, f"Current delay {ctx.settings['delay']} s", (W // 2, 280), 20, DIM, anchor="center")
+    _button(surf, b["lap_minus"], "LAP −", size=24)
+    _button(surf, b["lap_plus"], "LAP +", size=24)
+    _button(surf, b["sync_cancel"], "CANCEL", size=24)
+    msg = menu.get("message") or "If the TV has already shown this lap, tap LAP +"
+    text(surf, msg, (W // 2, 446), 18, DIM, anchor="center", maxw=W - 40)
 
 
 def hold_hint(surf, progress):
