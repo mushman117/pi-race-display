@@ -47,6 +47,47 @@ def merge(dst, src):
     return src
 
 
+def open_feed(topics):
+    s = requests.Session()
+    s.headers.update(HEADERS)
+    r = s.post(f"https://{HOST}/signalrcore/negotiate", params={"negotiateVersion": 1}, timeout=15)
+    if r.status_code == 401:
+        raise AuthRequired()
+    r.raise_for_status()
+    neg = r.json()
+    token = neg.get("connectionToken") or neg.get("connectionId")
+    cookie = "; ".join(f"{k}={v}" for k, v in s.cookies.items()) or None
+    ws = websocket.create_connection(
+        f"wss://{HOST}/signalrcore?" + urllib.parse.urlencode({"id": token}),
+        header=[f"{k}: {v}" for k, v in HEADERS.items()], cookie=cookie, timeout=10)
+    try:
+        ws.send(json.dumps({"protocol": "json", "version": 1}) + SEP)
+        ws.send(json.dumps({"type": 1, "invocationId": "0", "target": "Subscribe", "arguments": [topics]}) + SEP)
+    except Exception:
+        ws.close()
+        raise
+    return ws
+
+
+def snapshot(topics):
+    ws = open_feed(topics)
+    try:
+        end = time.monotonic() + 15
+        while time.monotonic() < end:
+            try:
+                raw = ws.recv()
+            except websocket.WebSocketTimeoutException:
+                continue
+            for part in (raw or "").split(SEP):
+                if part.strip():
+                    m = json.loads(part)
+                    if m.get("type") == 3:
+                        return m.get("result") or {}
+    finally:
+        ws.close()
+    return {}
+
+
 class LiveTiming:
     def __init__(self, delay=0):
         self.delay = 0
@@ -142,23 +183,9 @@ class LiveTiming:
             backoff = min(backoff * 2, 300)
 
     def _connect(self, stop):
-        s = requests.Session()
-        s.headers.update(HEADERS)
-        r = s.post(f"https://{HOST}/signalrcore/negotiate", params={"negotiateVersion": 1}, timeout=15)
-        if r.status_code == 401:
-            raise AuthRequired()
-        r.raise_for_status()
-        neg = r.json()
-        token = neg.get("connectionToken") or neg.get("connectionId")
-        cookie = "; ".join(f"{k}={v}" for k, v in s.cookies.items()) or None
-        ws = websocket.create_connection(
-            f"wss://{HOST}/signalrcore?" + urllib.parse.urlencode({"id": token}),
-            header=[f"{k}: {v}" for k, v in HEADERS.items()], cookie=cookie, timeout=10)
+        ws = open_feed(TOPICS)
         self._ws = ws
         try:
-            ws.send(json.dumps({"protocol": "json", "version": 1}) + SEP)
-            ws.send(json.dumps({"type": 1, "invocationId": "0", "target": "Subscribe",
-                                "arguments": [TOPICS]}) + SEP)
             self.connected = True
             log.info("live timing connected")
             last_rx = last_ping = time.monotonic()
@@ -213,11 +240,32 @@ DEMO_DRIVERS = [
 
 class DemoTiming(LiveTiming):
     LAPS = 20
+    RADIO_TICKS = 14
 
     def _run(self, stop):
+        self.real = {}
+        self.clip = 0
+        try:
+            self.real = snapshot(["SessionInfo", "DriverList", "TeamRadio"])
+            log.info("demo: %d radio clips from the last session", len(self._clips()))
+        except Exception as e:
+            log.warning("demo: no radio clips from the last session: %s", e)
         while not stop.is_set():
             self._race(stop)
             stop.wait(15)
+
+    def _clips(self):
+        caps = (self.real.get("TeamRadio") or {}).get("Captures") or []
+        caps = list(caps.values()) if isinstance(caps, dict) else caps
+        return [c for c in caps if isinstance(c, dict) and c.get("Path")]
+
+    def _radio(self, stop):
+        clips = self._clips()
+        if not clips:
+            return
+        c = clips[self.clip % len(clips)]
+        self._push("TeamRadio", {"Captures": {str(self.clip): c}}, stop)
+        self.clip += 1
 
     @staticmethod
     def _lines(order, gaps, lap):
@@ -238,14 +286,15 @@ class DemoTiming(LiveTiming):
         rnd.shuffle(order)
         gaps = {n: i * 1.4 for i, n in enumerate(order)}
         self.connected = True
+        real_dl = {k: v for k, v in (self.real.get("DriverList") or {}).items() if isinstance(v, dict)}
         snap = {
-            "SessionInfo": {"Type": "Race", "Name": "Race",
+            "SessionInfo": {"Type": "Race", "Name": "Race", "Path": (self.real.get("SessionInfo") or {}).get("Path"),
                             "Meeting": {"Name": "Demo Grand Prix", "Circuit": {"ShortName": "Demo"}}},
             "SessionStatus": {"Status": "Started"},
             "TrackStatus": {"Status": "1", "Message": "AllClear"},
             "LapCount": {"CurrentLap": 1, "TotalLaps": self.LAPS},
-            "DriverList": {n: {"RacingNumber": n, "Tla": t, "TeamName": tm, "TeamColour": c}
-                           for n, t, tm, c in DEMO_DRIVERS},
+            "DriverList": {**real_dl, **{n: {"RacingNumber": n, "Tla": t, "TeamName": tm, "TeamColour": c}
+                                         for n, t, tm, c in DEMO_DRIVERS}},
             "TimingAppData": {"Lines": {n: {"GridPos": str(i + 1), "Stints": [
                 {"Compound": rnd.choice(["SOFT", "MEDIUM"]), "TotalLaps": 0}]} for i, n in enumerate(order)}},
             "TimingData": {"Lines": self._lines(order, gaps, 1)},
@@ -257,6 +306,8 @@ class DemoTiming(LiveTiming):
         while not stop.is_set() and lap < self.LAPS:
             stop.wait(1.5)
             tick += 1
+            if tick % self.RADIO_TICKS == 2:
+                self._radio(stop)
             if not sc and rnd.random() < 0.35:
                 i = rnd.randrange(1, 10)
                 order[i - 1], order[i] = order[i], order[i - 1]

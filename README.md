@@ -87,7 +87,7 @@ sudo systemctl stop racedisplay
 python3 -m racedisplay --demo
 ```
 
-A simulated 20-lap race runs overtakes, battles, a Safety Car and the chequered flag. Press Ctrl+C to quit, then `sudo systemctl start racedisplay`.
+A simulated 20-lap race runs overtakes, battles, a Safety Car and the chequered flag, and plays real team radio clips from the last session about every 20 seconds. Press Ctrl+C to quit, then `sudo systemctl start racedisplay`.
 
 ## Updating
 
