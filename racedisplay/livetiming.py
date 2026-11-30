@@ -13,7 +13,7 @@ log = logging.getLogger("live")
 
 HOST = "livetiming.formula1.com"
 TOPICS = ["Heartbeat", "SessionInfo", "SessionStatus", "TrackStatus", "LapCount", "DriverList",
-          "TimingData", "TimingAppData", "RaceControlMessages", "ExtrapolatedClock"]
+          "TimingData", "TimingAppData", "RaceControlMessages", "ExtrapolatedClock", "TeamRadio"]
 SEP = "\x1e"
 HEADERS = {"User-Agent": "pi-race-display/1.1"}
 MAX_DELAY = 300

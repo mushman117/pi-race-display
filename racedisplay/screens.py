@@ -334,6 +334,14 @@ def live(surf, ctx, state):
         if not racing:
             text(surf, r["laps"] or "", (cols["laps"], cy), fs, DIM, anchor="midright")
 
+    clip = getattr(ctx, "radio", None) and ctx.radio.current
+    if clip:
+        pygame.draw.rect(surf, PANEL, (0, H - 34, W, 34))
+        pygame.draw.rect(surf, clip["colour"], (0, H - 34, 10, 34))
+        e = ctx.radio.elapsed()
+        text(surf, f"TEAM RADIO  ·  {clip['tla']}", (24, H - 17), 18, bold=True, anchor="midleft")
+        text(surf, f"{e // 60}:{e % 60:02d}   TAP TO STOP", (W - 16, H - 17), 15, DIM, bold=True, anchor="midright")
+        return
     al = getattr(ctx, "alerts", None)
     line, bg = race.status_line(state, rs, al.rc_line() if al else None)
     if bg:
@@ -393,7 +401,7 @@ MENU_SETTINGS = {
     "sleep_toggle": pygame.Rect(40, 178, 170, 60),
     "start_minus": pygame.Rect(230, 178, 60, 60), "start_plus": pygame.Rect(390, 178, 60, 60),
     "end_minus": pygame.Rect(490, 178, 60, 60), "end_plus": pygame.Rect(650, 178, 60, 60),
-    "dim_toggle": pygame.Rect(40, 280, 170, 60),
+    "dim_toggle": pygame.Rect(40, 280, 170, 60), "radio_toggle": pygame.Rect(430, 280, 170, 60),
     "back": pygame.Rect(40, 370, 720, 66),
 }
 
@@ -412,7 +420,7 @@ def system_menu(surf, menu, ctx):
     settings = ctx.settings
     surf.fill(BG)
     if menu.get("page") == "settings":
-        _settings_page(surf, menu, settings)
+        _settings_page(surf, menu, ctx)
         return
     if menu.get("page") == "sync":
         _sync_page(surf, menu, ctx)
@@ -442,7 +450,8 @@ def system_menu(surf, menu, ctx):
     text(surf, msg, (W // 2, 440), 18, DIM, anchor="center", maxw=W - 40)
 
 
-def _settings_page(surf, menu, settings):
+def _settings_page(surf, menu, ctx):
+    settings = ctx.settings
     b = MENU_SETTINGS
     text(surf, "SETTINGS", (W // 2, 30), 26, bold=True, anchor="center")
     text(surf, "DISPLAY", (40, 58), 15, DIM, bold=True)
@@ -464,8 +473,13 @@ def _settings_page(surf, menu, settings):
     dim = settings["auto_dim"]
     _button(surf, b["dim_toggle"], "ON" if dim else "OFF", ACCENT if dim else PANEL, 24)
     level = max(10, settings["brightness"] * settings.get("dim_percent", 50) // 100)
-    text(surf, f"Dims to {level}% between sessions; tap to brighten",
-         (230, 310), 17, TEXT if dim else DIM, anchor="midleft", maxw=W - 250)
+    text(surf, f"To {level}%", (225, 310), 17, TEXT if dim else DIM, anchor="midleft", maxw=190)
+
+    text(surf, "TEAM RADIO", (430, 260), 15, DIM, bold=True)
+    radio = settings["radio"]
+    _button(surf, b["radio_toggle"], "ON" if radio else "OFF", ACCENT if radio else PANEL, 24)
+    note = "Plays clips" if ctx.radio.ok else "No audio"
+    text(surf, note, (615, 310), 17, TEXT if radio and ctx.radio.ok else DIM, anchor="midleft", maxw=150)
     _button(surf, b["back"], "BACK", size=24)
     text(surf, "Closes automatically after 10 seconds", (W // 2, 456), 16, DIM, anchor="center")
 

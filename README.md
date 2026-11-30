@@ -19,6 +19,7 @@ Runs on a Raspberry Pi 2 with 1 GB of RAM, so any later model works too.
 - Practice and qualifying show best laps and gaps, with Q1, Q2 and Q3 and time remaining
 - Status line for the closest battle, track status and race control messages
 - TV delay of 0 to 300 seconds so the screen matches Sky Sports F1 or a delayed stream: adjust it in 1 or 5 second steps from the system menu during a session, or tap SYNC as the leader starts a lap on TV and the display works out the delay itself. The LIVE badge shows the delay, for example LIVE +45s
+- Team radio from every session played through a speaker on the 3.5 mm jack, held back by the TV delay, with a banner showing the driver; tap to stop a clip
 
 **Full-screen alerts**
 - Overtakes in the top 10, with pit stops filtered out
@@ -33,7 +34,7 @@ Runs on a Raspberry Pi 2 with 1 GB of RAM, so any later model works too.
 - Last race result, with places gained from the grid
 - On this day: a win, first win or driver birthday from Formula 1 history, new every day
 
-Tap the screen to skip to the next screen or dismiss an alert. Hold anywhere for 3 seconds to open the system menu: brightness, TV delay and SYNC, Reboot and Shut down (shutting down asks for a second tap to confirm). Its Settings page has the display mode, the sleep toggle and times, and auto-dim.
+Tap the screen to skip to the next screen or dismiss an alert. Hold anywhere for 3 seconds to open the system menu: brightness, TV delay and SYNC, Reboot and Shut down (shutting down asks for a second tap to confirm). Its Settings page has the display mode, the sleep toggle and times, auto-dim and team radio.
 
 **Power and schedule**
 - Brightness from 10% to 100%, set from the system menu and remembered across reboots
@@ -49,6 +50,7 @@ Tap the screen to skip to the next screen or dismiss an alert. Hold anywhere for
 | Board | Raspberry Pi 2 | Pi 3, 4 and Zero 2 W should work unchanged |
 | Screen | Official Raspberry Pi 7" touchscreen (800x480, DSI) | Other 800x480 framebuffer screens should work; touch needs an evdev device |
 | WiFi | TP-Link USB dongle (Atheros AR5523) | Pi 2 has no built-in WiFi; Ethernet also works |
+| Speaker (optional) | Any powered speaker on the 3.5 mm jack | For team radio; set the level on the speaker |
 | Power | 5.1 V 2.5 A supply, short thick cable | A weak supply causes undervoltage, SD card corruption and WiFi dropouts |
 
 Choose a WiFi dongle with an in-kernel driver. Chipsets that rely on staging drivers, such as the Realtek RTL8188SU (r8712u), have been removed from recent kernels.
@@ -119,14 +121,16 @@ Edit `config.toml`, then run `sudo systemctl restart racedisplay`. Settings in t
 | `wake_for_sessions` | `true`, `false` | Turn the screen on for live sessions during sleep or outside race weekends |
 | `enabled` | `true`, `false` | Turns live timing on or off |
 | `stream_delay` | 0 to 300 | Starting TV delay in seconds; the system menu overrides this |
+| `radio` | `true`, `false` | Play team radio clips; the system menu overrides this |
 | `timezone` | e.g. `Europe/London` | Blank uses the Pi's time zone (`sudo raspi-config`) |
 
 ## How it works
 
-The app is a single Python process with three background threads and a 5 fps drawing loop.
+The app is a single Python process with four background threads and a 5 fps drawing loop.
 
 - **Schedule and statistics** (`data.py`) poll the Jolpica API every 30 minutes for the calendar, standings, last result and next-track facts, and Open-Meteo for the forecast. Results are cached in `~/.cache/racedisplay`, so the screens work after a reboot without a connection.
 - **Live timing** (`livetiming.py`) connects to F1's SignalR Core feed from 10 minutes before each session. When F1 reports the session finished, the final order stays up for 15 minutes (tap to skip), then the screens rotate again. If no finish is reported, it stops 20 minutes after the scheduled end. Updates are merged into one state tree and held in a queue for the TV delay. SYNC records when each new lap by the leader arrives from F1; tapping as the leader starts that lap on TV sets the delay to the time between the two. It needs a race or sprint, since only those report laps; in practice and qualifying use the 1 and 5 second steps.
+- **Team radio** (`radio.py`) watches the TeamRadio topic, downloads each new clip from F1 in the background and plays clips one at a time with pygame. Clips already listed when the feed connects are skipped, and clips more than 2 minutes late are dropped.
 - **Race logic** (`race.py`) turns that state into table rows and detects overtakes, battles, flag changes and race control events.
 - **Screens** (`screens.py`, `ui.py`) draw with pygame on an off-screen surface.
 - **Output** (`output.py`) writes each frame to the framebuffer, converting to 16-bit colour where needed, and reads taps from the touchscreen through evdev.

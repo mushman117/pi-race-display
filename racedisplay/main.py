@@ -15,11 +15,12 @@ from . import output, screens, ui
 from .data import CACHE, Store
 from .livetiming import MAX_DELAY, DemoTiming, LiveTiming
 from .race import Alerts
+from .radio import Radio
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS = {
     "display": {"output": "fb", "rotate": 0, "rotate_seconds": 15, "places": 10, "fps": 5, "screens": list(screens.ROTATION)},
-    "live": {"enabled": True, "stream_delay": 0},
+    "live": {"enabled": True, "stream_delay": 0, "radio": True},
     "general": {"timezone": ""},
     "power": {"mode": "always", "brightness": 80, "sleep": True, "sleep_start": "23:00", "sleep_end": "07:00",
               "wake_for_sessions": True, "auto_dim": True, "dim_percent": 50},
@@ -32,7 +33,7 @@ def load_settings(cfg):
     p = cfg["power"]
     s = {"mode": p["mode"], "brightness": int(p["brightness"]), "sleep": bool(p["sleep"]),
          "sleep_start": p["sleep_start"], "sleep_end": p["sleep_end"], "auto_dim": bool(p["auto_dim"]),
-         "delay": cfg["live"]["stream_delay"]}
+         "delay": cfg["live"]["stream_delay"], "radio": bool(cfg["live"]["radio"])}
     try:
         s.update(json.loads(SETTINGS.read_text()))
     except (OSError, ValueError):
@@ -147,6 +148,11 @@ def menu_tap(menu, pos, surf, ctx):
         menu["page"] = "settings" if hit == "settings" else "main"
         return menu
     st = ctx.settings
+    if hit == "radio_toggle":
+        st["radio"] = not st["radio"]
+        ctx.radio.set_enabled(st["radio"])
+        save_settings(st)
+        return menu
     if hit in ("sleep_toggle", "dim_toggle"):
         key = "sleep" if hit == "sleep_toggle" else "auto_dim"
         st[key] = not st[key]
@@ -212,8 +218,10 @@ def main():
     use_fb = cfg["display"]["output"] == "fb" and not args.windowed
     if use_fb:
         os.environ["SDL_VIDEODRIVER"] = "dummy"
+        os.environ.setdefault("SDL_AUDIODRIVER", "alsa")
     elif not args.windowed:
         os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
+    pygame.mixer.pre_init(44100, -16, 2, 4096)
     pygame.init()
     surf = pygame.display.set_mode((ui.W, ui.H), 0 if args.windowed or use_fb else pygame.FULLSCREEN)
     pygame.display.set_caption("Race Display")
@@ -238,6 +246,7 @@ def main():
     ctx.store, ctx.places, ctx.live, ctx.alerts = store, cfg["display"]["places"], live, alerts
     ctx.scroll = screens.Scroll()
     ctx.settings = settings
+    ctx.radio = radio = Radio(settings["radio"])
     ctx.backlight = output.Backlight() if use_fb else types_backlight()
     ctx.backlight.set_level(ctx.settings["brightness"])
     wake_until = bright_until = 0.0
@@ -251,6 +260,7 @@ def main():
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key in (pygame.K_ESCAPE, pygame.K_q)):
                 live.stop()
+                radio.reset()
                 pygame.quit()
                 return
             if isinstance(touch, output.MouseTouch):
@@ -280,6 +290,8 @@ def main():
                 menu = menu_tap(menu, pos, surf, ctx)
             elif alerts.current:
                 alerts.dismiss()
+            elif radio.current:
+                radio.stop()
             elif finished_at is not None and live_key != done_key:
                 done_key = live_key
             else:
@@ -298,12 +310,16 @@ def main():
         want = args.demo or (cfg["live"]["enabled"] and session is not None and key != done_key)
         if want and not live.running:
             alerts.reset()
+            radio.reset()
             live.start()
         elif not want and live.running:
             live.stop()
             alerts.reset()
+            radio.reset()
         if live.pump():
             alerts.update(live.state)
+            radio.update(live.state)
+        radio.tick()
         if session and not args.demo and live.running:
             status = (live.state.get("SessionStatus") or {}).get("Status")
             seen_started = seen_started or status == "Started"
