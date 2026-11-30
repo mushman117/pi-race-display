@@ -11,7 +11,7 @@ for g in video render input; do
   getent group "$g" >/dev/null && sudo usermod -aG "$g" "$USER_NAME"
 done
 
-echo "$USER_NAME ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff" \
+echo "$USER_NAME ALL=(root) NOPASSWD: /usr/bin/systemctl reboot, /usr/bin/systemctl poweroff, /usr/bin/systemctl restart racedisplay" \
   | sudo tee /etc/sudoers.d/racedisplay >/dev/null
 sudo chmod 440 /etc/sudoers.d/racedisplay
 sudo visudo -cf /etc/sudoers.d/racedisplay
