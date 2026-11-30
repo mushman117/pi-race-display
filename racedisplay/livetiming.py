@@ -14,6 +14,8 @@ log = logging.getLogger("live")
 HOST = "livetiming.formula1.com"
 TOPICS = ["Heartbeat", "SessionInfo", "SessionStatus", "TrackStatus", "LapCount", "DriverList",
           "TimingData", "TimingAppData", "RaceControlMessages", "ExtrapolatedClock", "TeamRadio"]
+PROBE = "Position.z"
+PROBE_LOG = 600
 SEP = "\x1e"
 HEADERS = {"User-Agent": "pi-race-display/1.1"}
 MAX_DELAY = 300
@@ -183,14 +185,18 @@ class LiveTiming:
             backoff = min(backoff * 2, 300)
 
     def _connect(self, stop):
-        ws = open_feed(TOPICS)
+        ws = open_feed(TOPICS + [PROBE])
         self._ws = ws
+        self.probe = [0, 0]
         try:
             self.connected = True
             log.info("live timing connected")
-            last_rx = last_ping = time.monotonic()
+            last_rx = last_ping = probe_at = time.monotonic()
             while not stop.is_set():
                 now = time.monotonic()
+                if now - probe_at > PROBE_LOG:
+                    probe_at = now
+                    log.info("%s check: %d updates, %d KB since connecting", PROBE, self.probe[0], self.probe[1] // 1024)
                 if now - last_ping > 10:
                     ws.send(json.dumps({"type": 6}) + SEP)
                     last_ping = now
@@ -216,14 +222,22 @@ class LiveTiming:
         t = msg.get("type")
         if t == 1 and str(msg.get("target", "")).lower() == "feed":
             a = msg.get("arguments") or []
-            if len(a) >= 2:
+            if len(a) >= 2 and a[0] == PROBE:
+                self.probe[0] += 1
+                self.probe[1] += len(str(a[1]))
+                if self.probe[0] == 1:
+                    log.info("%s check: first update received (%d chars)", PROBE, len(str(a[1])))
+            elif len(a) >= 2:
                 self._push(a[0], a[1], stop)
         elif t == 3:
             if msg.get("error"):
                 raise ConnectionError(f"subscribe failed: {msg['error']}")
             if isinstance(msg.get("result"), dict):
-                for topic, data in msg["result"].items():
-                    self._push(topic, data, stop)
+                res = msg["result"]
+                log.info("%s check: %s in snapshot", PROBE, "present" if res.get(PROBE) else "not")
+                for topic, data in res.items():
+                    if topic != PROBE:
+                        self._push(topic, data, stop)
         elif t == 7:
             raise ConnectionError(f"server closed: {msg.get('error', '')}")
 
